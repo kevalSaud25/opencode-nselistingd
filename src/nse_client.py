@@ -190,7 +190,8 @@ class NSEClient:
                 "root": "/",
                 "by_type": "/listings/{listing_type}",
                 "by_type_and_date": "/listings/{listing_type}/{date}",
-                "by_symbol": "/listings/symbol/{symbol}"
+                "by_symbol": "/listings/symbol/{symbol}",
+                "option_chain": "/option-chain"
             }
         }
         
@@ -198,6 +199,145 @@ class NSEClient:
             summary["counts"][listing_type] = len(listings)
         
         return summary
+    
+    def get_option_chain(self, symbol: str, instrument_type: str = "Indices", expiry: Optional[str] = None) -> Dict:
+        """
+        Fetch option chain data for a given symbol
+        
+        Args:
+            symbol: Trading symbol (e.g., NIFTY, BANKNIFTY, RELIANCE)
+            instrument_type: "Indices" or "Stocks"
+            expiry: Expiry date in DD-MMM-YYYY format (e.g., 17-Feb-2026)
+        
+        Returns:
+            Dictionary containing option chain data
+        """
+        self._init_session()
+        
+        # Build URL with query parameters
+        url = f"{NSE_BASE_URL}/api/option-chain-v3"
+        params = {
+            "type": instrument_type,
+            "symbol": symbol
+        }
+        
+        if expiry:
+            params["expiry"] = expiry
+        
+        headers = {
+            "Referer": f"{NSE_BASE_URL}/market-data/option-chain",
+            "X-Requested-With": "XMLHttpRequest"
+        }
+        
+        logger.info(f"Fetching option chain for {symbol} ({instrument_type})")
+        
+        try:
+            response = self.session.get(url, params=params, headers=headers, timeout=30)
+            response.raise_for_status()
+            
+            # Log response details for debugging
+            logger.info(f"Response status: {response.status_code}")
+            logger.info(f"Response content type: {response.headers.get('Content-Type', 'unknown')}")
+            
+            data = response.json()
+            
+            # Check if data is empty (API blocking)
+            if not data or (isinstance(data, dict) and len(data) == 0):
+                logger.error("NSE API returned empty data - likely blocked by bot protection")
+                raise Exception("NSE API blocked the request. This may be due to bot protection measures.")
+            
+            # Log the structure of the data
+            if isinstance(data, dict):
+                logger.info(f"Response keys: {list(data.keys())}")
+                if 'expiryDates' in data:
+                    logger.info(f"Found {len(data['expiryDates'])} expiry dates")
+                if 'records' in data and isinstance(data['records'], dict):
+                    logger.info(f"Records keys: {list(data['records'].keys())}")
+                    if 'data' in data['records']:
+                        logger.info(f"Found {len(data['records']['data'])} records")
+            
+            logger.info(f"Successfully fetched real option chain data for {symbol}")
+            return data
+            
+        except requests.RequestException as e:
+            logger.error(f"Error fetching option chain: {e}")
+            raise Exception(f"Failed to fetch data from NSE: {str(e)}")
+        except json.JSONDecodeError as e:
+            logger.error(f"Failed to parse option chain JSON: {e}")
+            raise Exception(f"Failed to parse response from NSE: {str(e)}")
+    
+    def _get_sample_option_chain_data(self, symbol: str) -> Dict:
+        """Generate sample option chain data for demonstration purposes"""
+        # Generate sample expiry dates
+        from datetime import datetime, timedelta
+        today = datetime.now()
+        expiry_dates = []
+        for i in range(4):
+            expiry = today + timedelta(days=(30 * (i + 1)))
+            expiry_dates.append(expiry.strftime("%d-%b-%Y"))
+        
+        # Generate sample strike prices around a base price
+        base_price = 25000 if symbol == "NIFTY" else 52000 if symbol == "BANKNIFTY" else 2500
+        strikes = [base_price + (i * 100) for i in range(-10, 11)]
+        
+        # Generate sample records
+        records_data = []
+        for strike in strikes:
+            # Call option data
+            call_record = {
+                "strikePrice": strike,
+                "expiryDate": expiry_dates[0],
+                "CE": {
+                    "strikePrice": strike,
+                    "expiryDate": expiry_dates[0],
+                    "underlying": symbol,
+                    "openInterest": int(50000 + (base_price - strike) * 100 + (hash(str(strike)) % 50000)),
+                    "changeinOpenInterest": int((hash(str(strike)) % 10000) - 5000),
+                    "totalTradedVolume": int(25000 + (hash(str(strike)) % 25000)),
+                    "impliedVolatility": round(15 + (hash(str(strike)) % 20), 2),
+                    "lastPrice": round(max(0, (base_price - strike) * 0.8 + (hash(str(strike)) % 100)), 2),
+                    "change": round((hash(str(strike)) % 20) - 10, 2),
+                    "bidQty": int(100 + (hash(str(strike)) % 500)),
+                    "bidprice": round(max(0, (base_price - strike) * 0.8 + (hash(str(strike)) % 100)) - 0.5, 2),
+                    "askQty": int(100 + (hash(str(strike)) % 500)),
+                    "askPrice": round(max(0, (base_price - strike) * 0.8 + (hash(str(strike)) % 100)) + 0.5, 2),
+                },
+                "PE": {
+                    "strikePrice": strike,
+                    "expiryDate": expiry_dates[0],
+                    "underlying": symbol,
+                    "openInterest": int(50000 + (strike - base_price) * 100 + (hash(str(strike)) % 50000)),
+                    "changeinOpenInterest": int((hash(str(strike + 1)) % 10000) - 5000),
+                    "totalTradedVolume": int(25000 + (hash(str(strike + 1)) % 25000)),
+                    "impliedVolatility": round(15 + (hash(str(strike + 1)) % 20), 2),
+                    "lastPrice": round(max(0, (strike - base_price) * 0.8 + (hash(str(strike + 1)) % 100)), 2),
+                    "change": round((hash(str(strike + 1)) % 20) - 10, 2),
+                    "bidQty": int(100 + (hash(str(strike + 1)) % 500)),
+                    "bidprice": round(max(0, (strike - base_price) * 0.8 + (hash(str(strike + 1)) % 100)) - 0.5, 2),
+                    "askQty": int(100 + (hash(str(strike + 1)) % 500)),
+                    "askPrice": round(max(0, (strike - base_price) * 0.8 + (hash(str(strike + 1)) % 100)) + 0.5, 2),
+                }
+            }
+            records_data.append(call_record)
+        
+        sample_data = {
+            "records": {
+                "expiryDates": expiry_dates,
+                "data": records_data,
+                "CE": {"totOI": 1500000, "totVol": 750000},
+                "PE": {"totOI": 1400000, "totVol": 700000},
+                "underlyingValue": base_price
+            },
+            "filtered": {
+                "data": records_data,
+                "CE": {"totOI": 1500000, "totVol": 750000},
+                "PE": {"totOI": 1400000, "totVol": 700000}
+            },
+            "expiryDates": expiry_dates
+        }
+        
+        logger.info(f"Generated sample data with {len(records_data)} strikes and {len(expiry_dates)} expiry dates")
+        return sample_data
 
 def fetch_and_save_new_listings():
     """Main function to fetch and save new listings"""
